@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ai", tags=["ai"])
 
 MAX_DISTANCE = 0.65  # Tune with the retrieval and answer-quality evaluation sets.
+ABSTENTION_MESSAGE = (
+    "I couldn't find enough information in the available knowledge base to answer "
+    "your question. Please try rephrasing your question or contact your support "
+    "team for further assistance."
+)
 
 
 @router.post("/ask", response_model=AiAskResponse)
@@ -31,7 +36,7 @@ def ai_ask(
     )
     if not rows:
         return {
-            "answer": "I don't know.",
+            "answer": ABSTENTION_MESSAGE,
             "citations": [],
             "similarity": None,
             "degraded": False,
@@ -40,7 +45,7 @@ def ai_ask(
     result = generate_answer(payload.question, rows)
     if result["abstained"]:
         return {
-            "answer": "I don't know.",
+            "answer": ABSTENTION_MESSAGE,
             "citations": [],
             "similarity": None,
             "degraded": False,
@@ -61,7 +66,7 @@ def ai_ask(
     if not citation_rows:
         logger.warning("AI generation returned no valid source rows; abstaining.")
         return {
-            "answer": "I don't know.",
+            "answer": ABSTENTION_MESSAGE,
             "citations": [],
             "similarity": None,
             "degraded": False,
