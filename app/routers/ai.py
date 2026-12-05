@@ -6,6 +6,7 @@ from app.db import get_db
 from app.deps import get_current_user
 from app.schemas import AiAskRequest, AiAskResponse
 from app.services.generate import generate_answer
+from app.services.query import normalize_support_query
 from app.services.retrieval import retrieve
 
 
@@ -27,10 +28,22 @@ def ai_ask(
     db=Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # Use the same normalized support question for retrieval and generation.
+    # This prevents a trailing instruction-override attempt from changing the
+    # embedding, FTS terms, or the question sent to the LLM.
+    question = normalize_support_query(payload.question)
+    if not question:
+        return {
+            "answer": ABSTENTION_MESSAGE,
+            "citations": [],
+            "similarity": None,
+            "degraded": False,
+        }
+
     rows = retrieve(
         db,
         current_user,
-        question=payload.question,
+        question=question,
         limit=5,
         max_distance=MAX_DISTANCE,
     )
@@ -42,7 +55,7 @@ def ai_ask(
             "degraded": False,
         }
 
-    result = generate_answer(payload.question, rows)
+    result = generate_answer(question, rows)
     if result["abstained"]:
         return {
             "answer": ABSTENTION_MESSAGE,
