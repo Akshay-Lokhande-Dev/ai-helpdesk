@@ -68,7 +68,7 @@ def test_ai_ask_out_of_domain_abstains_without_calling_llm(monkeypatch):
     assert res.status_code == 200
     body = res.json()
 
-    assert body["answer"] == "I don't know."
+    assert body["answer"] == ai_router.ABSTENTION_MESSAGE
     assert body["citations"] == []
     assert body["similarity"] is None
     assert body["degraded"] is False
@@ -90,7 +90,7 @@ def test_ai_ask_llm_abstention_clears_citations(monkeypatch):
     assert res.status_code == 200
     body = res.json()
 
-    assert body["answer"] == "I don't know."
+    assert body["answer"] == ai_router.ABSTENTION_MESSAGE
     assert body["citations"] == []
     assert body["similarity"] is None
     assert body["degraded"] is False
@@ -108,7 +108,7 @@ def test_ai_ask_cross_tenant_isolation_over_http(monkeypatch):
     assert res.status_code == 200
     body = res.json()
 
-    assert body["answer"] == "I don't know."
+    assert body["answer"] == ai_router.ABSTENTION_MESSAGE
     assert body["citations"] == []
 
 def test_ai_ask_returns_only_sources_cited_by_generation(monkeypatch):
