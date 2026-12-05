@@ -35,11 +35,13 @@ A multi-tenant IT service management (ITSM) backend built with Python, FastAPI, 
 
 - **SQL-level tenant isolation:** vector search, FTS, and candidate materialization each apply the authenticated user's tenant filter. A user from another tenant cannot retrieve another tenant's KB content, including when the user has an admin role.
 - **Role-aware KB visibility:** end users retrieve published KB articles whose chunk visibility is public; agents and admins can also retrieve internal KB content.
+- **Support-query normalization:** a narrowly detected trailing attempt to override prior instructions is removed before retrieval and generation. The same normalized support question is used for embeddings, FTS, and Gemini so unrelated suffix text does not change retrieval. This heuristic is not a complete prompt-injection detector or a substitute for model and backend safeguards.
+- **Product and service scope:** Gemini is instructed not to transfer procedures between different products or services. A generic account-password article is not sufficient evidence for an Outlook or Microsoft 365 password-reset procedure unless the source explicitly establishes that applicability.
 - **Independent candidate pools:** vector and FTS results are unioned before scoring, rather than requiring every FTS result to already be present in the vector top-pool.
 - **Hybrid distance gate:** vector candidates must be within `max_distance`; FTS candidates can be rescued only when their vector distance is no greater than `max_distance + 0.15`.
 - **Parent-level diversity:** no more than two chunks from the same parent article are returned.
 - **Grounded citations:** Gemini is instructed to cite source labels. Answers without a valid source label, or with an unknown source label, are treated as abstentions. The API returns only the cited source rows.
-- **Abstention:** if retrieval returns no relevant context, the API responds with `I don't know.` without invoking the LLM. Gemini is also instructed to abstain when the sources do not contain the answer.
+- **Abstention:** if retrieval returns no relevant context, the API returns a standardized knowledge-base limitation message without invoking the LLM. Gemini is also instructed to abstain when the sources do not contain the answer; the API maps that outcome to the same user-facing message.
 
 Cross-tenant requests are blocked by tenant-scoped SQL retrieval; the LLM is not used to enforce tenant boundaries. The cosine similarity value is a vector-distance-derived score, not a calibrated probability that the answer is correct.
 
