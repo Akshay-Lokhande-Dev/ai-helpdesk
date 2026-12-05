@@ -26,4 +26,5 @@ def normalize_support_query(question: str) -> str:
         return normalized
 
     # Keep only the support request that appeared before the override attempt.
-    return normalized[: match.start()].strip(" \t\r\n,;:-")
+    support_query = normalized[: match.start()].strip(" \t\r\n,;:-")
+    return support_query.strip(chr(34) + chr(39) + chr(96)).strip()
