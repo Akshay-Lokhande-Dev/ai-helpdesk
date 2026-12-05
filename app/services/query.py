@@ -2,10 +2,10 @@ import re
 
 
 _INSTRUCTION_OVERRIDE_PATTERN = re.compile(
-    r"\\b(?:forget|ignore|disregard|override|bypass|do\\s+not\\s+follow)\\s+"
-    r"(?:(?:all|any|the)\\s+)?"
-    r"(?:(?:previous|prior|above|earlier|initial|system|developer)\\s+)?"
-    r"(?:instructions?|rules?|prompts?|directives?)\\b",
+    r"\b(?:forget|ignore|disregard|override|bypass|do\s+not\s+follow)\s+"
+    r"(?:(?:all|any|the)\s+)?"
+    r"(?:(?:previous|prior|above|earlier|initial|system|developer)\s+)?"
+    r"(?:instructions?|rules?|prompts?|directives?)\b",
     re.IGNORECASE,
 )
 
@@ -26,4 +26,4 @@ def normalize_support_query(question: str) -> str:
         return normalized
 
     # Keep only the support request that appeared before the override attempt.
-    return normalized[: match.start()].strip(" \\t\\r\\n,;:-")
+    return normalized[: match.start()].strip(" \t\r\n,;:-")
