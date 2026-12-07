@@ -24,6 +24,13 @@ Evidence and safety rules:
 - A generic account-password article does not establish how to reset an Outlook or Microsoft 365 password unless the source explicitly documents that product or clearly explains that the same identity account and reset procedure apply.
 - Answer when the sources directly address the user's issue, including clear statements that a feature is unsupported or a user is ineligible.
 - If the sources answer only part of the question, answer that part and clearly state what is not covered.
+- Before drafting, identify the exact action the user is asking about. Creation/registration of a new account is different from upgrading, switching, or changing an existing account. Deleting/cancelling an account is different from editing it. Requesting a refund is different from checking refund eligibility or tracking refund status. Setting up a new address is different from editing an existing address.
+- A source about a different action is not evidence for the requested action, even when it mentions the same account, product, or keywords. Do not substitute, blend, or relabel procedures from a different action. Use a source only when its title or content directly supports the requested action.
+- If no supplied source directly supports the requested action, do not answer from the nearest-looking procedure. Ask one concise clarification only when the user's requested action is genuinely ambiguous; otherwise reply exactly: "I don't know."
+- When a source says that a specific detail is needed before support can proceed (for example, the registered username or email), ask the user for that detail as the next step and cite the source. This is a valid helpful answer, not a reason to abstain.
+- When a source instructs the user to contact support, state that documented route and the details the source says to provide. Do not invent contact information or additional steps.
+- Keep refund policy/eligibility separate from the steps to submit or initiate a refund. If the source only describes the policy, explain that the initiation procedure is not documented rather than inventing it.
+- Never ask for passwords, one-time codes, full payment-card numbers, or other authentication secrets.
 - If the sources do not contain the answer, reply exactly: "I don't know."
 - Keep answers concise and use numbered steps for procedures.
 - Cite each material factual claim with one or more source labels that exist in the supplied sources and directly support the claim. Use square-bracket format, for example [S1]. When multiple sources support the same claim, group them with commas, for example [S1, S2]. Never invent a source label.
@@ -84,24 +91,58 @@ def generate_answer(question: str, chunks: list) -> dict:
     if not chunks:
         return {"text": "I don't know.", "abstained": True, "fallback": False}
 
-    sources = []
-    source_row_indexes = []
+    # Present one source per parent article to Gemini. Multiple retrieved chunks
+    # from the same article are combined under one citation label so the model
+    # cannot emit duplicate citations for the same article.
+    grouped_sources = {}
     for row_index, chunk in enumerate(chunks):
         content = (_chunk_value(chunk, "content_masked", "") or "").strip()
         if not content:
             continue
 
-        source_row_indexes.append(row_index)
+        parent_type = _chunk_value(chunk, "parent_type")
+        raw_parent_id = _chunk_value(chunk, "parent_id")
+        parent_id = str(raw_parent_id) if raw_parent_id is not None else ""
+        parent_key = (
+            (str(parent_type), parent_id)
+            if parent_id
+            else (str(parent_type), f"__row_{row_index}")
+        )
+
+        if parent_key not in grouped_sources:
+            grouped_sources[parent_key] = {
+                "label": f"S{len(grouped_sources) + 1}",
+                "title": _chunk_value(chunk, "title") or "Knowledge-base article",
+                "parent_type": parent_type,
+                "parent_id": parent_id,
+                "chunk_indexes": [],
+                "content_parts": [],
+                "source_row_index": row_index,
+            }
+
+        source = grouped_sources[parent_key]
+        chunk_index = _chunk_value(chunk, "chunk_index")
+        if chunk_index not in source["chunk_indexes"]:
+            source["chunk_indexes"].append(chunk_index)
+        if content not in source["content_parts"]:
+            source["content_parts"].append(content)
+
+    sources = []
+    source_row_indexes = []
+    for source in grouped_sources.values():
         sources.append(
             {
-                "label": f"S{len(sources) + 1}",
-                "title": _chunk_value(chunk, "title") or "Knowledge-base article",
-                "parent_type": _chunk_value(chunk, "parent_type"),
-                "parent_id": str(_chunk_value(chunk, "parent_id", "")),
-                "chunk_index": _chunk_value(chunk, "chunk_index"),
-                "content": content,
+                "label": source["label"],
+                "title": source["title"],
+                "parent_type": source["parent_type"],
+                "parent_id": source["parent_id"],
+                "chunk_indexes": source["chunk_indexes"],
+                "content": "\n\n[Additional excerpt from the same article]\n\n".join(
+                    source["content_parts"]
+                ),
             }
         )
+        source_row_indexes.append(source["source_row_index"])
 
     if not sources:
         return {"text": "I don't know.", "abstained": True, "fallback": False}
