@@ -38,6 +38,13 @@ def test_generation_prompt_requires_product_specific_source_support():
     assert "A generic account-password article does not establish" in generate.SYSTEM_INSTRUCTION
 
 
+def test_generation_prompt_separates_actions_and_encourages_documented_follow_up():
+    assert "Creation/registration of a new account is different" in generate.SYSTEM_INSTRUCTION
+    assert "A source about a different action is not evidence" in generate.SYSTEM_INSTRUCTION
+    assert "ask the user for that detail as the next step" in generate.SYSTEM_INSTRUCTION
+    assert "Keep refund policy/eligibility separate" in generate.SYSTEM_INSTRUCTION
+
+
 def test_mask_pii_masks_personal_contacts_and_preserves_allowlisted_business_email():
     text = "Personal jane@example.com, phone 212-555-0199, billing billing@example.com"
 
@@ -171,6 +178,46 @@ def test_generate_answer_uses_json_sources_and_returns_only_valid_citations(monk
     assert prompt["sources"][0]["title"] == "Password reset"
     assert result["abstained"] is False
     assert result["fallback"] is False
+    assert result["source_indexes"] == [0]
+
+
+def test_generate_answer_groups_chunks_from_same_parent_article(monkeypatch):
+    parent_id = str(uuid.uuid4())
+    first_chunk = {
+        "content_masked": "To cancel a Premium account, provide the registered username or email.",
+        "title": "Cancel Premium account",
+        "parent_type": "kb_article",
+        "parent_id": parent_id,
+        "chunk_index": 0,
+    }
+    second_chunk = {
+        "content_masked": "Support will use those details to guide the cancellation.",
+        "title": "Cancel Premium account",
+        "parent_type": "kb_article",
+        "parent_id": parent_id,
+        "chunk_index": 1,
+    }
+    fake_models = FakeModels(
+        "The cancellation guide asks for the username or email registered to your "
+        "Premium account. What username or email is registered to it? [S1]"
+    )
+    monkeypatch.setattr(
+        generate,
+        "_get_client",
+        lambda: SimpleNamespace(models=fake_models),
+    )
+
+    result = generate.generate_answer(
+        "I want to delete my Premium account.",
+        [first_chunk, second_chunk],
+    )
+
+    prompt = json.loads(fake_models.kwargs["contents"])
+    assert len(prompt["sources"]) == 1
+    assert prompt["sources"][0]["chunk_indexes"] == [0, 1]
+    assert "provide the registered username or email" in prompt["sources"][0]["content"]
+    assert "guide the cancellation" in prompt["sources"][0]["content"]
+    assert result["abstained"] is False
     assert result["source_indexes"] == [0]
 
 
