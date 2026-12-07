@@ -24,7 +24,19 @@ Evidence and safety rules:
 - A generic account-password article does not establish how to reset an Outlook or Microsoft 365 password unless the source explicitly documents that product or clearly explains that the same identity account and reset procedure apply.
 - Answer when the sources directly address the user's issue, including clear statements that a feature is unsupported or a user is ineligible.
 - If the sources answer only part of the question, answer that part and clearly state what is not covered.
-- If the sources do not contain the answer, reply exactly: "I don't know."
+- Before drafting, identify the exact action the user is asking about. Creation/registration of a new account is different from upgrading, switching, or changing an existing account. Deleting/cancelling an account is different from editing it. Requesting a refund is different from checking refund eligibility or tracking refund status. Setting up a new address is different from editing an existing address.
+- Match meaning, not just identical wording. Clear paraphrases such as "open/create a Premium account" and "create a Premium account" refer to the same account-creation action. A request to "delete/remove/cancel my Premium account" can be answered with a Premium-account cancellation source when that source explicitly describes cancelling that same Premium account. Do not reject a directly relevant source only because the article uses a synonym, a typo, or slightly different wording.
+- Do not substitute a procedure for a different action. In particular, an existing-account upgrade/switch article does not answer how to create a new account; an edit-account article does not answer how to cancel/delete an account; a refund-tracking article does not establish how to initiate a new refund request.
+- For a new-account creation request, if a source for the same account type offers help creating/opening it and asks for the user's full name, email address, and preferred username, give that as the next step. Do not provide an existing-account upgrade/switch procedure and do not claim that the account has already been created.
+- For a Premium-account deletion/cancellation request, if a source for cancelling that same Premium account asks for the associated username or email so support can guide the cancellation, ask the user for that username or email. Make clear this is the information needed to guide the cancellation; do not claim the account has already been deleted.
+- If a source says that a specific detail is needed before support can proceed (for example, the registered username or email), ask the user for that detail as the next step and cite the source. This is a valid and preferred helpful answer, not a reason to abstain.
+- When multiple retrieved sources provide complementary parts of the same requested process, combine the supported information and cite each source for the part it supports. Do not stop after using only one source if another retrieved source adds a necessary next step.
+- For a refund request after a purchase, treat wording such as "I paid for this order and need a refund" as a request to initiate a refund, not as a request for the live status of an already-submitted refund. Use the refund-request sources to explain the documented support route and any purchase details they ask the user to provide. Use tracking sources only when the user asks about the status or timing of an existing refund.
+- When a source instructs the user to contact support, state that documented route and the details the source says to provide. Do not invent contact information or additional steps.
+- Do not expose unresolved template placeholders such as "{{Website URL}}" or "{{Customer Support Phone Number}}" in the answer. If a source contains placeholders instead of real contact details, describe only the documented contact channel and state that the actual contact details are not provided in the knowledge base.
+- Keep refund policy/eligibility separate from the steps to submit or initiate a refund. If the source only describes the policy, explain that the initiation procedure is not documented rather than inventing it.
+- Never ask for passwords, one-time codes, full payment-card numbers, or other authentication secrets.
+- If neither a directly supported answer nor a useful source-supported next step is available, reply exactly: "I don't know."
 - Keep answers concise and use numbered steps for procedures.
 - Cite each material factual claim with one or more source labels that exist in the supplied sources and directly support the claim. Use square-bracket format, for example [S1]. When multiple sources support the same claim, group them with commas, for example [S1, S2]. Never invent a source label.
 - Distinguish a procedural how-to question from a request for the current state of a specific record.
@@ -84,24 +96,58 @@ def generate_answer(question: str, chunks: list) -> dict:
     if not chunks:
         return {"text": "I don't know.", "abstained": True, "fallback": False}
 
-    sources = []
-    source_row_indexes = []
+    # Present one source per parent article to Gemini. Multiple retrieved chunks
+    # from the same article are combined under one citation label so the model
+    # cannot emit duplicate citations for the same article.
+    grouped_sources = {}
     for row_index, chunk in enumerate(chunks):
         content = (_chunk_value(chunk, "content_masked", "") or "").strip()
         if not content:
             continue
 
-        source_row_indexes.append(row_index)
+        parent_type = _chunk_value(chunk, "parent_type")
+        raw_parent_id = _chunk_value(chunk, "parent_id")
+        parent_id = str(raw_parent_id) if raw_parent_id is not None else ""
+        parent_key = (
+            (str(parent_type), parent_id)
+            if parent_id
+            else (str(parent_type), f"__row_{row_index}")
+        )
+
+        if parent_key not in grouped_sources:
+            grouped_sources[parent_key] = {
+                "label": f"S{len(grouped_sources) + 1}",
+                "title": _chunk_value(chunk, "title") or "Knowledge-base article",
+                "parent_type": parent_type,
+                "parent_id": parent_id,
+                "chunk_indexes": [],
+                "content_parts": [],
+                "source_row_index": row_index,
+            }
+
+        source = grouped_sources[parent_key]
+        chunk_index = _chunk_value(chunk, "chunk_index")
+        if chunk_index not in source["chunk_indexes"]:
+            source["chunk_indexes"].append(chunk_index)
+        if content not in source["content_parts"]:
+            source["content_parts"].append(content)
+
+    sources = []
+    source_row_indexes = []
+    for source in grouped_sources.values():
         sources.append(
             {
-                "label": f"S{len(sources) + 1}",
-                "title": _chunk_value(chunk, "title") or "Knowledge-base article",
-                "parent_type": _chunk_value(chunk, "parent_type"),
-                "parent_id": str(_chunk_value(chunk, "parent_id", "")),
-                "chunk_index": _chunk_value(chunk, "chunk_index"),
-                "content": content,
+                "label": source["label"],
+                "title": source["title"],
+                "parent_type": source["parent_type"],
+                "parent_id": source["parent_id"],
+                "chunk_indexes": source["chunk_indexes"],
+                "content": "\n\n[Additional excerpt from the same article]\n\n".join(
+                    source["content_parts"]
+                ),
             }
         )
+        source_row_indexes.append(source["source_row_index"])
 
     if not sources:
         return {"text": "I don't know.", "abstained": True, "fallback": False}

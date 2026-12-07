@@ -22,6 +22,28 @@ ABSTENTION_MESSAGE = (
 )
 
 
+def _deduplicate_citation_rows(rows: list[dict]) -> list[dict]:
+    """Keep one visible citation card per parent article, preserving source order."""
+    unique_rows = []
+    seen_parent_ids = set()
+
+    for row_index, row in enumerate(rows):
+        parent_id = row.get("parent_id")
+        if parent_id is None:
+            # Keep rows without a stable parent ID distinct rather than dropping them.
+            key = ("row", row_index)
+        else:
+            key = (row.get("parent_type"), str(parent_id))
+
+        if key in seen_parent_ids:
+            continue
+
+        seen_parent_ids.add(key)
+        unique_rows.append(row)
+
+    return unique_rows
+
+
 @router.post("/ask", response_model=AiAskResponse)
 def ai_ask(
     payload: AiAskRequest,
@@ -75,6 +97,10 @@ def ai_ask(
             for index in source_indexes
             if isinstance(index, int) and 0 <= index < len(rows)
         ]
+
+    # One KB article can contribute multiple chunks. Show it only once in the
+    # citation panel while preserving the first (highest-ranked) cited chunk.
+    citation_rows = _deduplicate_citation_rows(citation_rows)
 
     if not citation_rows:
         logger.warning("AI generation returned no valid source rows; abstaining.")
