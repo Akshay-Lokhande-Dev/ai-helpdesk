@@ -179,6 +179,60 @@ def test_ai_ask_cross_tenant_isolation_over_http(monkeypatch):
     assert body["answer"] == ai_router.ABSTENTION_MESSAGE
     assert body["citations"] == []
 
+def test_ai_ask_deduplicates_citations_from_multiple_chunks_of_same_article(monkeypatch):
+    _override_user(TENANT_A_ID, role="end_user")
+
+    repeated_parent_id = "22222222-2222-4222-8222-222222222222"
+    rows = [
+        {
+            "title": "Cancellation guide",
+            "parent_type": "kb_article",
+            "parent_id": repeated_parent_id,
+            "chunk_index": 0,
+            "distance": 0.2,
+            "content_masked": "Provide the registered email.",
+        },
+        {
+            "title": "Cancellation guide",
+            "parent_type": "kb_article",
+            "parent_id": repeated_parent_id,
+            "chunk_index": 1,
+            "distance": 0.4,
+            "content_masked": "Support will guide the cancellation.",
+        },
+        {
+            "title": "Refund policy",
+            "parent_type": "kb_article",
+            "parent_id": "33333333-3333-4333-8333-333333333333",
+            "chunk_index": 0,
+            "distance": 0.3,
+            "content_masked": "Refunds are subject to the policy.",
+        },
+    ]
+
+    monkeypatch.setattr(ai_router, "retrieve", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(
+        ai_router,
+        "generate_answer",
+        lambda question, retrieved: {
+            "text": "Ask for the registered email. [S1, S2, S3]",
+            "abstained": False,
+            "fallback": False,
+            "source_indexes": [0, 1, 2],
+        },
+    )
+
+    response = client.post("/ai/ask", json={"question": "How do I cancel Premium?"})
+    assert response.status_code == 200
+    body = response.json()
+
+    assert len(body["citations"]) == 2
+    assert body["citations"][0]["parent_id"] == repeated_parent_id
+    assert body["citations"][0]["chunk_index"] == 0
+    assert body["citations"][1]["title"] == "Refund policy"
+    assert body["similarity"] == 0.8
+
+
 def test_ai_ask_returns_only_sources_cited_by_generation(monkeypatch):
     _override_user(TENANT_A_ID, role="end_user")
 
