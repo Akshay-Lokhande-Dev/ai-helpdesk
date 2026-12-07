@@ -224,6 +224,7 @@ def main() -> None:
                         "intent": intent_by_parent.get(parent_id, "unknown"),
                         "title": row.get("title"),
                         "chunk_index": row.get("chunk_index"),
+                        "content_preview": (row.get("content_masked") or "")[:1200],
                         "distance": (
                             float(row["distance"])
                             if row.get("distance") is not None
@@ -237,6 +238,7 @@ def main() -> None:
                     f"{row.get('title')} | chunk={row.get('chunk_index')} | "
                     f"distance={row.get('distance')}"
                 )
+                print("    SOURCE TEXT: " + (row.get("content_masked") or "").replace("\\n", " ")[:1200])
 
             started = time.perf_counter()
             if rows:
