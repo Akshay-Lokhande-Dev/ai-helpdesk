@@ -40,7 +40,7 @@ def test_generation_prompt_requires_product_specific_source_support():
 
 def test_generation_prompt_separates_actions_and_encourages_documented_follow_up():
     assert "Creation/registration of a new account is different" in generate.SYSTEM_INSTRUCTION
-    assert "A source about a different action is not evidence" in generate.SYSTEM_INSTRUCTION
+    assert "Do not substitute a procedure for a different action" in generate.SYSTEM_INSTRUCTION
     assert "ask the user for that detail as the next step" in generate.SYSTEM_INSTRUCTION
     assert "Keep refund policy/eligibility separate" in generate.SYSTEM_INSTRUCTION
     assert "Do not expose unresolved template placeholders" in generate.SYSTEM_INSTRUCTION
