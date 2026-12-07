@@ -44,6 +44,11 @@ def test_generation_prompt_separates_actions_and_encourages_documented_follow_up
     assert "ask the user for that detail as the next step" in generate.SYSTEM_INSTRUCTION
     assert "Keep refund policy/eligibility separate" in generate.SYSTEM_INSTRUCTION
     assert "Do not expose unresolved template placeholders" in generate.SYSTEM_INSTRUCTION
+    assert "Match meaning, not just identical wording" in generate.SYSTEM_INSTRUCTION
+    assert "For a new-account creation request" in generate.SYSTEM_INSTRUCTION
+    assert "For a Premium-account deletion/cancellation request" in generate.SYSTEM_INSTRUCTION
+    assert "When multiple retrieved sources provide complementary parts" in generate.SYSTEM_INSTRUCTION
+    assert "treat wording such as \"I paid for this order and need a refund\"" in generate.SYSTEM_INSTRUCTION
 
 
 def test_mask_pii_masks_personal_contacts_and_preserves_allowlisted_business_email():
