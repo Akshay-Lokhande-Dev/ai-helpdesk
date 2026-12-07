@@ -238,7 +238,7 @@ def main() -> None:
                     f"{row.get('title')} | chunk={row.get('chunk_index')} | "
                     f"distance={row.get('distance')}"
                 )
-                print("    SOURCE TEXT: " + (row.get("content_masked") or "").replace("\\n", " ")[:1200])
+                print("    SOURCE TEXT:\\n" + (row.get("content_masked") or "")[:1200])
 
             started = time.perf_counter()
             if rows:
