@@ -43,6 +43,7 @@ def test_generation_prompt_separates_actions_and_encourages_documented_follow_up
     assert "A source about a different action is not evidence" in generate.SYSTEM_INSTRUCTION
     assert "ask the user for that detail as the next step" in generate.SYSTEM_INSTRUCTION
     assert "Keep refund policy/eligibility separate" in generate.SYSTEM_INSTRUCTION
+    assert "Do not expose unresolved template placeholders" in generate.SYSTEM_INSTRUCTION
 
 
 def test_mask_pii_masks_personal_contacts_and_preserves_allowlisted_business_email():
