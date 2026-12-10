@@ -48,12 +48,6 @@ def _deduplicate_citation_rows(rows: list[dict]) -> list[dict]:
 
 
 @router.post("/ask", response_model=AiAskResponse)
-def ai_ask(
-    payload: AiAskRequest,
-    db=Depends(get_db),
-    current_user=Depends(get_current_user),
-):
-@router.post("/ask", response_model=AiAskResponse)
 @observe(
     name="ai-helpdesk-rag-pipeline",
     as_type="span",
