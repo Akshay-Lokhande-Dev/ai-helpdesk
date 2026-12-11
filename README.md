@@ -49,6 +49,19 @@ Cross-tenant requests are blocked by tenant-scoped SQL retrieval; the LLM is not
 
 If `GEMINI_API_KEY` is missing or Gemini generation fails, the generation service returns the first non-empty retrieved chunk as a fallback and marks the response `degraded: true`. The API cites that fallback chunk. This fallback is not equivalent to a generated, context-synthesized answer.
 
+### Langfuse RAG tracing
+
+The Langfuse trace records the request, retrieval lineage, prompt construction, Gemini generation, and final API citations:
+
+- The root `ai-helpdesk-rag-pipeline` observation stores the PII-masked question and final citation response.
+- `vector-db-retrieval` stores the retrieved KB article/chunk IDs, titles, chunk indexes, vector distances, and RRF scores.
+- `llm-generation` stores retrieved source references, the prompt source (`app/services/generate.py:SYSTEM_INSTRUCTION`), and prompt version.
+- `gemini-generate-content` stores the system instruction, source labels, model parameters, masked answer, citation labels, and the KB references mapped to those labels.
+
+By default, source chunk text is omitted from Langfuse. To inspect the full prompt context, set `LANGFUSE_CAPTURE_PROMPT_CONTENT=true` in the API service's environment and redeploy. This sends the stored `content_masked` chunks to Langfuse. The ingestion mask currently targets email addresses and phone numbers; it does not guarantee removal of names, account identifiers, or every other confidential detail. Enable this option only when the KB content is approved for Langfuse storage.
+
+`RAG_PROMPT_VERSION` defaults to `inline-v1`. Increment it when you intentionally revise the inline system prompt so traces can be compared by prompt revision.
+
 ### Citation response
 
 The AI response includes citation metadata for the source rows referenced by the generated answer: `parent_type`, `parent_id`, `title`, and `chunk_index`. It also includes the nearest cited source's cosine similarity value where available and the `degraded` status.
