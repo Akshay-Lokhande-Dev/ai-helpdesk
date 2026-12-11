@@ -2,12 +2,13 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from langfuse import observe, propagate_attributes
+from langfuse import get_client, observe, propagate_attributes
 
 from app import models
 from app.db import get_db
 from app.deps import get_current_user
 from app.schemas import AiAskRequest, AiAskResponse
+from app.services.chunking import mask_pii
 from app.services.generate import generate_answer
 from app.services.query import normalize_support_query
 from app.services.retrieval import retrieve
@@ -85,7 +86,23 @@ def ai_ask(
         tags=["production", "railway"],
         trace_name="ai-helpdesk-rag-pipeline",
     ):
-        return _answer_question(payload, db, current_user)
+        # Capture a PII-masked request and the final API result on the root trace.
+        get_client().update_current_span(
+            input={
+                "question": mask_pii(payload.question),
+                "ticket_id": ticket_id,
+            }
+        )
+        response = _answer_question(payload, db, current_user)
+        get_client().update_current_span(
+            output={
+                "answer": mask_pii(response["answer"]),
+                "citations": response["citations"],
+                "similarity": response["similarity"],
+                "degraded": response["degraded"],
+            }
+        )
+        return response
 
 
 def _answer_question(payload, db, current_user):
