@@ -93,6 +93,85 @@ def _fallback_result(sources: list[dict], source_row_indexes: list[int]) -> dict
     }
 
 
+CAPTURE_PROMPT_CONTENT = os.getenv(
+    "LANGFUSE_CAPTURE_PROMPT_CONTENT", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
+PROMPT_SOURCE = "app/services/generate.py:SYSTEM_INSTRUCTION"
+PROMPT_VERSION = os.getenv("RAG_PROMPT_VERSION", "inline-v1")
+
+
+def _source_reference(source: dict) -> dict:
+    """Return a stable KB reference without exposing article/chunk text."""
+    return {
+        "label": source["label"],
+        "title": source["title"],
+        "parent_type": source["parent_type"],
+        "parent_id": source["parent_id"],
+        "chunk_indexes": source["chunk_indexes"],
+    }
+
+
+def _record_generation_result(
+    result: dict,
+    source_reference_by_row: dict[int, dict],
+    retrieved_sources: list[dict],
+) -> dict:
+    cited_sources = []
+    seen = set()
+    for row_index in result.get("source_indexes") or []:
+        reference = source_reference_by_row.get(row_index)
+        if reference is not None:
+            key = (reference["parent_type"], reference["parent_id"])
+            if key not in seen:
+                seen.add(key)
+                cited_sources.append(reference)
+
+    get_client().update_current_span(
+        metadata={
+            "llm_model": LLM_MODEL,
+            "prompt_source": PROMPT_SOURCE,
+            "prompt_version": PROMPT_VERSION,
+            "abstained": bool(result.get("abstained")),
+            "fallback": bool(result.get("fallback")),
+        },
+        output={
+            "answer": mask_pii(result.get("text") or ""),
+            "abstained": bool(result.get("abstained")),
+            "fallback": bool(result.get("fallback")),
+            "retrieved_sources": retrieved_sources,
+            "cited_sources": cited_sources,
+        },
+    )
+    return result
+
+
+def _generation_observation_input(question: str, sources: list[dict]) -> dict:
+    """Build an inspectable prompt record with source text opt-in."""
+    prompt_sources = []
+    for source in sources:
+        item = _source_reference(source)
+        item["content_length"] = len(source["content"])
+        if CAPTURE_PROMPT_CONTENT:
+            # Source chunks have already passed through the app's PII-masking
+            # ingestion path. They may still contain other confidential details.
+            item["content"] = source["content"]
+        else:
+            item["content_omitted"] = True
+
+        prompt_sources.append(item)
+
+    return {
+        "prompt_source": PROMPT_SOURCE,
+        "prompt_version": PROMPT_VERSION,
+        "system_instruction": SYSTEM_INSTRUCTION,
+        "user_prompt": {
+            "question": mask_pii(question),
+            "sources": prompt_sources,
+        },
+        "prompt_content_capture_enabled": CAPTURE_PROMPT_CONTENT,
+    }
+
+
 @observe(
     name="llm-generation",
     as_type="span",
@@ -101,11 +180,11 @@ def _fallback_result(sources: list[dict], source_row_indexes: list[int]) -> dict
 )
 def generate_answer(question: str, chunks: list) -> dict:
     if not chunks:
-        return {"text": "I don't know.", "abstained": True, "fallback": False}
+        result = {"text": "I don't know.", "abstained": True, "fallback": False}
+        return _record_generation_result(result, {}, [])
 
-    # Present one source per parent article to Gemini. Multiple retrieved chunks
-    # from the same article are combined under one citation label so the model
-    # cannot emit duplicate citations for the same article.
+    # Present one source per parent article. Multiple retrieved chunks from the
+    # same article are combined under one source label such as [S1].
     grouped_sources = {}
     for row_index, chunk in enumerate(chunks):
         content = (_chunk_value(chunk, "content_masked", "") or "").strip()
@@ -157,20 +236,29 @@ def generate_answer(question: str, chunks: list) -> dict:
         source_row_indexes.append(source["source_row_index"])
 
     if not sources:
-        return {"text": "I don't know.", "abstained": True, "fallback": False}
+        result = {"text": "I don't know.", "abstained": True, "fallback": False}
+        return _record_generation_result(result, {}, [])
+
+    retrieved_sources = [_source_reference(source) for source in sources]
+    source_reference_by_row = {
+        row_index: _source_reference(source)
+        for source, row_index in zip(sources, source_row_indexes)
+    }
 
     try:
         client = _get_client()
     except Exception:
         logger.exception("Gemini client initialization failed; using degraded retrieval fallback.")
-        return _fallback_result(sources, source_row_indexes)
+        result = _fallback_result(sources, source_row_indexes)
+        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
 
     if client is None:
         logger.warning("GEMINI_API_KEY not set; using degraded retrieval fallback.")
-        return _fallback_result(sources, source_row_indexes)
+        result = _fallback_result(sources, source_row_indexes)
+        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
 
-    # JSON encoding keeps source text structurally separated from the question.
-    # The system instruction still treats all supplied values as untrusted data.
+    # The actual Gemini user message is JSON. Langfuse receives its structure
+    # and KB references by default; source chunk text is opt-in.
     user_prompt = json.dumps(
         {
             "question": mask_pii(question),
@@ -180,13 +268,16 @@ def generate_answer(question: str, chunks: list) -> dict:
     )
 
     try:
-        # Keep the generation observation, but do not upload the prompt or
-        # generated answer because helpdesk text may contain customer data.
         with get_client().start_as_current_observation(
             as_type="generation",
             name="gemini-generate-content",
             model=LLM_MODEL,
+            model_parameters={
+                "temperature": 0.0,
+                "max_output_tokens": 512,
+            },
         ) as generation:
+            generation.update(input=_generation_observation_input(question, sources))
             response = client.models.generate_content(
                 model=LLM_MODEL,
                 contents=user_prompt,
@@ -196,50 +287,80 @@ def generate_answer(question: str, chunks: list) -> dict:
                     max_output_tokens=512,
                 ),
             )
+
+            answer = (response.text or "").strip()
+            if not answer or _is_abstention(answer):
+                result = {
+                    "text": "I don't know.",
+                    "abstained": True,
+                    "fallback": False,
+                    "source_indexes": [],
+                }
+                citation_labels = []
+                citations_valid = False
+            else:
+                # Convert model source labels (e.g. [S1, S2]) to the original
+                # retrieved-row indexes used by the API's citation filtering.
+                citation_groups = re.findall(
+                    r"\[\s*((?:S\d+)(?:\s*,\s*S\d+)*)\s*\]",
+                    answer,
+                    flags=re.IGNORECASE,
+                )
+                cited_numbers = {
+                    int(number)
+                    for group in citation_groups
+                    for number in re.findall(r"S(\d+)", group, flags=re.IGNORECASE)
+                }
+                citation_labels = [f"S{number}" for number in sorted(cited_numbers)]
+                source_indexes = sorted(
+                    source_row_indexes[number - 1]
+                    for number in cited_numbers
+                    if 1 <= number <= len(sources)
+                )
+                citations_valid = bool(source_indexes) and all(
+                    1 <= number <= len(sources) for number in cited_numbers
+                )
+
+                if not citations_valid:
+                    logger.warning("Gemini returned missing or invalid source citations; abstaining.")
+                    result = {
+                        "text": "I don't know.",
+                        "abstained": True,
+                        "fallback": False,
+                        "source_indexes": [],
+                    }
+                else:
+                    result = {
+                        "text": answer,
+                        "abstained": False,
+                        "fallback": False,
+                        "source_indexes": source_indexes,
+                    }
+
+            cited_references = [
+                source_reference_by_row[index]
+                for index in result.get("source_indexes", [])
+                if index in source_reference_by_row
+            ]
             generation.update(
-                metadata={"response_received": bool(response.text)}
+                output={
+                    "answer": mask_pii(result["text"]),
+                    "citation_labels": citation_labels,
+                    "citations_valid": citations_valid,
+                    "cited_sources": cited_references,
+                },
+                metadata={
+                    "response_received": bool(response.text),
+                    "citation_count": len(cited_references),
+                    "citations_valid": citations_valid,
+                },
             )
-        answer = (response.text or "").strip()
-        if not answer or _is_abstention(answer):
-            return {
-                "text": "I don't know.",
-                "abstained": True,
-                "fallback": False,
-                "source_indexes": [],
-            }
 
-        # Convert source labels into zero-based indexes for the API layer.
-        # Gemini may group multiple supporting sources in one citation, e.g. [S1, S2].
-        citation_groups = re.findall(
-            r"\[\s*((?:S\d+)(?:\s*,\s*S\d+)*)\s*\]",
-            answer,
-            flags=re.IGNORECASE,
+        # The child generation has ended; update the enclosing llm-generation span.
+        return _record_generation_result(
+            result, source_reference_by_row, retrieved_sources
         )
-        cited_numbers = {
-            int(number)
-            for group in citation_groups
-            for number in re.findall(r"S(\d+)", group, flags=re.IGNORECASE)
-        }
-        source_indexes = sorted(
-            source_row_indexes[number - 1]
-            for number in cited_numbers
-            if 1 <= number <= len(sources)
-        )
-        if not source_indexes or any(number < 1 or number > len(sources) for number in cited_numbers):
-            logger.warning("Gemini returned missing or invalid source citations; abstaining.")
-            return {
-                "text": "I don't know.",
-                "abstained": True,
-                "fallback": False,
-                "source_indexes": [],
-            }
-
-        return {
-            "text": answer,
-            "abstained": False,
-            "fallback": False,
-            "source_indexes": source_indexes,
-        }
     except Exception:
         logger.exception("Gemini generation failed; returning the top retrieved chunk as degraded fallback.")
-        return _fallback_result(sources, source_row_indexes)
+        result = _fallback_result(sources, source_row_indexes)
+        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
