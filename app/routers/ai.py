@@ -1,7 +1,10 @@
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from langfuse import observe, propagate_attributes
 
+from app import models
 from app.db import get_db
 from app.deps import get_current_user
 from app.schemas import AiAskRequest, AiAskResponse
@@ -45,11 +48,47 @@ def _deduplicate_citation_rows(rows: list[dict]) -> list[dict]:
 
 
 @router.post("/ask", response_model=AiAskResponse)
+@observe(
+    name="ai-helpdesk-rag-pipeline",
+    as_type="span",
+    capture_input=False,
+    capture_output=False,
+)
 def ai_ask(
     payload: AiAskRequest,
     db=Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # Only associate a supplied ticket when it belongs to this tenant and
+    # is visible to the authenticated end user.
+    ticket_id = None
+    if payload.ticket_id is not None:
+        ticket = db.scalar(
+            select(models.Ticket).where(
+                models.Ticket.id == payload.ticket_id,
+                models.Ticket.tenant_id == current_user.tenant_id,
+            )
+        )
+        if ticket is None or (
+            current_user.role == "end_user" and ticket.caller_id != current_user.id
+        ):
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        ticket_id = str(ticket.id)
+
+    with propagate_attributes(
+        user_id=str(current_user.id),
+        session_id=ticket_id,
+        metadata={
+            "tenant_id": str(current_user.tenant_id),
+            "user_role": current_user.role,
+        },
+        tags=["production", "railway"],
+        trace_name="ai-helpdesk-rag-pipeline",
+    ):
+        return _answer_question(payload, db, current_user)
+
+
+def _answer_question(payload, db, current_user):
     # Use the same normalized support question for retrieval and generation.
     # This prevents a trailing instruction-override attempt from changing the
     # embedding, FTS terms, or the question sent to the LLM.

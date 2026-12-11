@@ -1,6 +1,7 @@
 import re
 
 from sqlalchemy import text
+from langfuse import get_client, observe
 
 from app.services.embeddings import EMBEDDING_MODEL, embed_texts
 
@@ -137,6 +138,12 @@ HYBRID_SQL = text(
 )
 
 
+@observe(
+    name="vector-db-retrieval",
+    as_type="span",
+    capture_input=False,
+    capture_output=False,
+)
 def retrieve(
     db,
     current_user,
@@ -180,4 +187,12 @@ def retrieve(
         if len(results) >= limit:
             break
 
+    # Record retrieval diagnostics without exporting query text or chunk content.
+    get_client().update_current_span(
+        metadata={
+            "candidate_count": len(rows),
+            "result_count": len(results),
+            "result_limit": limit,
+        }
+    )
     return results

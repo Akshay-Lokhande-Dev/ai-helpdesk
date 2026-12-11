@@ -107,6 +107,8 @@ class TimelineEntry(BaseModel):
 
 class AiAskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
+    # Optional correlation with an existing ticket; omitted by older clients.
+    ticket_id: uuid.UUID | None = None
 
     @field_validator("question", mode="before")
     @classmethod

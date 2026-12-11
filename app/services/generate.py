@@ -5,6 +5,7 @@ import re
 
 from google import genai
 from google.genai import types
+from langfuse import get_client, observe
 
 from app.services.chunking import mask_pii
 
@@ -92,6 +93,12 @@ def _fallback_result(sources: list[dict], source_row_indexes: list[int]) -> dict
     }
 
 
+@observe(
+    name="llm-generation",
+    as_type="span",
+    capture_input=False,
+    capture_output=False,
+)
 def generate_answer(question: str, chunks: list) -> dict:
     if not chunks:
         return {"text": "I don't know.", "abstained": True, "fallback": False}
@@ -173,15 +180,25 @@ def generate_answer(question: str, chunks: list) -> dict:
     )
 
     try:
-        response = client.models.generate_content(
+        # Keep the generation observation, but do not upload the prompt or
+        # generated answer because helpdesk text may contain customer data.
+        with get_client().start_as_current_observation(
+            as_type="generation",
+            name="gemini-generate-content",
             model=LLM_MODEL,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.0,
-                max_output_tokens=512,
-            ),
-        )
+        ) as generation:
+            response = client.models.generate_content(
+                model=LLM_MODEL,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    temperature=0.0,
+                    max_output_tokens=512,
+                ),
+            )
+            generation.update(
+                metadata={"response_received": bool(response.text)}
+            )
         answer = (response.text or "").strip()
         if not answer or _is_abstention(answer):
             return {

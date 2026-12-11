@@ -5,6 +5,7 @@ alembic==1.20.0
 argon2-cffi==25.1.0
 fastapi==0.151.0
 google-genai==3.6.1
+langfuse==5.3.0
 passlib==1.7.4
 pgvector==0.5.1
 psycopg[binary]==3.3.6
