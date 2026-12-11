@@ -187,12 +187,30 @@ def retrieve(
         if len(results) >= limit:
             break
 
-    # Record retrieval diagnostics without exporting query text or chunk content.
+    # Record source references and ranking diagnostics, but not chunk text.
+    retrieved_references = [
+        {
+            "chunk_id": str(row.get("id")),
+            "parent_type": row.get("parent_type"),
+            "parent_id": str(row.get("parent_id")) if row.get("parent_id") is not None else None,
+            "title": row.get("title"),
+            "chunk_index": row.get("chunk_index"),
+            "vector_distance": round(float(row["distance"]), 6) if row.get("distance") is not None else None,
+            "rrf_score": round(float(row["score"]), 8) if row.get("score") is not None else None,
+        }
+        for row in results
+    ]
     get_client().update_current_span(
         metadata={
             "candidate_count": len(rows),
             "result_count": len(results),
             "result_limit": limit,
-        }
+            "embedding_model": EMBEDDING_MODEL,
+            "hybrid_search": True,
+        },
+        output={
+            "retrieved_chunks": retrieved_references,
+            "result_count": len(results),
+        },
     )
     return results
