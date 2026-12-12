@@ -26,6 +26,8 @@ def upgrade() -> None:
         sa.Column("trace_id", sa.String(length=32), nullable=True),
         sa.Column("status", sa.String(length=20), server_default="completed", nullable=False),
         sa.Column("degraded", sa.Boolean(), server_default=sa.false(), nullable=False),
+        sa.Column("abstained", sa.Boolean(), server_default=sa.false(), nullable=False),
+        sa.Column("citations_valid", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("model", sa.String(length=100), nullable=True),
         sa.Column("latency_ms", sa.Float(), nullable=True),
         sa.Column("retrieval_latency_ms", sa.Float(), nullable=True),
