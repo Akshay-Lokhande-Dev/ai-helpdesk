@@ -126,6 +126,8 @@ class AiAskResponse(BaseModel):
     citations: list[AiCitation]
     similarity: float | None
     degraded: bool
+    abstained: bool = False
+    citations_valid: bool = False
     request_id: uuid.UUID
     trace_id: str | None = None
     latency_ms: float
