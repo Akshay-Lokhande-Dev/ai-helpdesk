@@ -52,6 +52,8 @@ def _persist_request_log(
     trace_id,
     status,
     degraded=False,
+    abstained=False,
+    citations_valid=False,
     latency_ms=None,
     retrieval_latency_ms=None,
     generation_latency_ms=None,
@@ -69,6 +71,8 @@ def _persist_request_log(
                 trace_id=trace_id,
                 status=status,
                 degraded=degraded,
+                abstained=abstained,
+                citations_valid=citations_valid,
                 model=LLM_MODEL,
                 latency_ms=latency_ms,
                 retrieval_latency_ms=retrieval_latency_ms,
@@ -95,12 +99,16 @@ def _build_answer_payload(
     retrieval_latency_ms,
     generation_latency_ms,
     token_usage=None,
+    abstained=False,
+    citations_valid=False,
 ):
     return {
         "answer": answer,
         "citations": citations,
         "similarity": similarity,
         "degraded": degraded,
+        "abstained": abstained,
+        "citations_valid": citations_valid,
         "_retrieval_latency_ms": retrieval_latency_ms,
         "_generation_latency_ms": generation_latency_ms,
         "_token_usage": token_usage,
@@ -214,7 +222,11 @@ def ai_ask(
         retrieval_latency_ms = response.pop("_retrieval_latency_ms", None)
         generation_latency_ms = response.pop("_generation_latency_ms", None)
         token_usage = response.pop("_token_usage", None)
-        request_status = "degraded" if response["degraded"] else "completed"
+        request_status = (
+            "degraded" if response["degraded"]
+            else "abstained" if response["abstained"]
+            else "completed"
+        )
 
         feedback_enabled = _persist_request_log(
             db,
@@ -225,6 +237,8 @@ def ai_ask(
             trace_id=trace_id,
             status=request_status,
             degraded=response["degraded"],
+            abstained=response["abstained"],
+            citations_valid=response["citations_valid"],
             latency_ms=latency_ms,
             retrieval_latency_ms=retrieval_latency_ms,
             generation_latency_ms=generation_latency_ms,
@@ -252,6 +266,8 @@ def ai_ask(
                 "citations_valid": bool(response["citations"]),
                 "similarity": response["similarity"],
                 "degraded": response["degraded"],
+                "abstained": response["abstained"],
+                "citations_valid": response["citations_valid"],
                 "token_usage": token_usage,
             },
             metadata={
@@ -277,7 +293,8 @@ def _answer_question(payload, db, current_user):
     question = normalize_support_query(payload.question)
     if not question:
         return _build_answer_payload(
-            ABSTENTION_MESSAGE, [], None, False, 0.0, 0.0
+            ABSTENTION_MESSAGE, [], None, False, 0.0, 0.0,
+            abstained=True,
         )
 
     retrieval_started = time.perf_counter()
@@ -292,7 +309,8 @@ def _answer_question(payload, db, current_user):
 
     if not rows:
         return _build_answer_payload(
-            ABSTENTION_MESSAGE, [], None, False, retrieval_latency_ms, 0.0
+            ABSTENTION_MESSAGE, [], None, False, retrieval_latency_ms, 0.0,
+            abstained=True,
         )
 
     generation_started = time.perf_counter()
@@ -309,6 +327,8 @@ def _answer_question(payload, db, current_user):
             retrieval_latency_ms,
             generation_latency_ms,
             token_usage,
+            abstained=True,
+            citations_valid=bool(result.get("citations_valid")),
         )
 
     source_indexes = result.get("source_indexes")
@@ -333,6 +353,8 @@ def _answer_question(payload, db, current_user):
             retrieval_latency_ms,
             generation_latency_ms,
             token_usage,
+            abstained=True,
+            citations_valid=False,
         )
 
     distances = [
@@ -359,6 +381,8 @@ def _answer_question(payload, db, current_user):
         retrieval_latency_ms,
         generation_latency_ms,
         token_usage,
+        abstained=False,
+        citations_valid=bool(result.get("citations_valid", citations)),
     )
 
 
