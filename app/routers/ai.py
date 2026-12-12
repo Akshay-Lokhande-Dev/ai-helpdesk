@@ -263,7 +263,6 @@ def ai_ask(
                 "request_id": str(request_id),
                 "answer": mask_pii(response["answer"]),
                 "citations": response["citations"],
-                "citations_valid": bool(response["citations"]),
                 "similarity": response["similarity"],
                 "degraded": response["degraded"],
                 "abstained": response["abstained"],
