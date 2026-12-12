@@ -4,6 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from langfuse import get_client, observe, propagate_attributes
 
 from app import models
@@ -396,7 +397,14 @@ def submit_ai_feedback(
         comment=payload.comment or None,
     )
     db.add(feedback)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Feedback has already been submitted",
+        )
 
     langfuse_recorded = False
     if request_log.trace_id:
