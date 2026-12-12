@@ -1,9 +1,11 @@
 import re
+import time
 
 from sqlalchemy import text
 from langfuse import get_client, observe
 
 from app.services.embeddings import EMBEDDING_MODEL, embed_texts
+from app.services.chunking import mask_pii
 
 
 def _or_query(question: str) -> str:
@@ -153,8 +155,21 @@ def retrieve(
     pool: int = 20,
     keyword_distance_allowance: float = 0.15,
 ) -> list[dict]:
+    started_at = time.perf_counter()
     question = (question or "").strip()
+    get_client().update_current_span(
+        input={
+            "question": mask_pii(question),
+            "limit": limit,
+            "max_distance": max_distance,
+            "pool": pool,
+        }
+    )
     if not question or limit <= 0 or pool <= 0:
+        get_client().update_current_span(
+            output={"retrieved_chunks": [], "result_count": 0},
+            metadata={"latency_ms": round((time.perf_counter() - started_at) * 1000, 2)},
+        )
         return []
 
     query_vector = embed_texts([question])[0]
@@ -171,7 +186,18 @@ def retrieve(
         "rrf_k": RRF_K,
     }
 
-    rows = [dict(row) for row in db.execute(HYBRID_SQL, params).mappings().all()]
+    try:
+        rows = [dict(row) for row in db.execute(HYBRID_SQL, params).mappings().all()]
+    except Exception as exc:
+        get_client().update_current_span(
+            level="ERROR",
+            status_message=type(exc).__name__,
+            metadata={
+                "error_type": type(exc).__name__,
+                "latency_ms": round((time.perf_counter() - started_at) * 1000, 2),
+            },
+        )
+        raise
 
     # Keep retrieval diverse without allowing one long article to dominate.
     parent_counts: dict[tuple[str, object], int] = {}
@@ -207,6 +233,7 @@ def retrieve(
             "result_limit": limit,
             "embedding_model": EMBEDDING_MODEL,
             "hybrid_search": True,
+            "latency_ms": round((time.perf_counter() - started_at) * 1000, 2),
         },
         output={
             "retrieved_chunks": retrieved_references,
