@@ -400,6 +400,9 @@ def generate_answer(question: str, chunks: list) -> dict:
                         "source_indexes": source_indexes,
                     }
 
+            result["citations_valid"] = citations_valid
+            result["citation_labels"] = citation_labels
+
             cited_references = [
                 source_reference_by_row[index]
                 for index in result.get("source_indexes", [])
