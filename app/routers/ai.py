@@ -62,9 +62,9 @@ def _persist_request_log(
         db.add(
             models.AiRequestLog(
                 id=request_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                ticket_id=ticket_id,
+                tenant_id=uuid.UUID(str(tenant_id)),
+                user_id=uuid.UUID(str(user_id)),
+                ticket_id=uuid.UUID(str(ticket_id)) if ticket_id else None,
                 trace_id=trace_id,
                 status=status,
                 degraded=degraded,
@@ -372,8 +372,8 @@ def submit_ai_feedback(
     request_log = db.scalar(
         select(models.AiRequestLog).where(
             models.AiRequestLog.id == payload.request_id,
-            models.AiRequestLog.tenant_id == current_user.tenant_id,
-            models.AiRequestLog.user_id == current_user.id,
+            models.AiRequestLog.tenant_id == uuid.UUID(str(current_user.tenant_id)),
+            models.AiRequestLog.user_id == uuid.UUID(str(current_user.id)),
         )
     )
     if request_log is None:
@@ -382,7 +382,7 @@ def submit_ai_feedback(
     existing_feedback = db.scalar(
         select(models.AiResponseFeedback).where(
             models.AiResponseFeedback.request_id == payload.request_id,
-            models.AiResponseFeedback.user_id == current_user.id,
+            models.AiResponseFeedback.user_id == uuid.UUID(str(current_user.id)),
         )
     )
     if existing_feedback is not None:
@@ -390,8 +390,8 @@ def submit_ai_feedback(
 
     feedback = models.AiResponseFeedback(
         request_id=payload.request_id,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.id,
+        tenant_id=uuid.UUID(str(current_user.tenant_id)),
+        user_id=uuid.UUID(str(current_user.id)),
         rating=payload.rating,
         comment=payload.comment or None,
     )
