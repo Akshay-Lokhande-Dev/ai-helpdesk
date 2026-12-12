@@ -380,3 +380,33 @@ def test_retrieve_fetches_full_union_before_parent_deduplication(monkeypatch):
     assert result == []
     assert db.params["pool"] == 20
     assert db.params["fetch"] == 40
+
+
+
+def test_extract_token_usage_maps_gemini_usage_to_langfuse_buckets():
+    usage = SimpleNamespace(
+        prompt_token_count=120,
+        candidates_token_count=42,
+        thoughts_token_count=6,
+        total_token_count=168,
+    )
+    response = SimpleNamespace(usage_metadata=usage)
+
+    token_usage, usage_details = generate._extract_token_usage(response)
+
+    assert token_usage == {
+        "input_tokens": 120,
+        "output_tokens": 48,
+        "thinking_tokens": 6,
+        "total_tokens": 168,
+    }
+    assert usage_details == {"input": 120, "output": 48}
+
+
+def test_extract_token_usage_handles_missing_provider_usage():
+    token_usage, usage_details = generate._extract_token_usage(
+        SimpleNamespace(usage_metadata=None)
+    )
+
+    assert token_usage is None
+    assert usage_details is None
