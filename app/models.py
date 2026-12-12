@@ -156,6 +156,8 @@ class AiRequestLog(Base):
     trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="completed", server_default="completed")
     degraded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    abstained: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    citations_valid: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     retrieval_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
