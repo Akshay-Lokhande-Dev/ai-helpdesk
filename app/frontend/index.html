@@ -2569,6 +2569,37 @@ if (INITIAL_API_URL !== STORED_API_URL) {
       `;
     }
 
+    function renderAiFeedback(msg, idx) {
+      const response = msg.response || {};
+      if (!response.request_id || response.feedback_enabled === false) return '';
+
+      if (msg.feedback) {
+        const label = msg.feedback === 'helpful' ? 'Marked helpful' : 'Thanks — feedback received';
+        return `
+          <div class="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-[#27272A] text-[11px] text-emerald-700 dark:text-emerald-400">
+            <span aria-live="polite">${label}</span>
+          </div>
+        `;
+      }
+
+      const disabled = msg.feedbackSubmitting ? 'disabled' : '';
+      return `
+        <div class="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-[#27272A] flex items-center gap-2 flex-wrap">
+          <span class="text-[11px] text-[#475569] dark:text-[#A1A1AA] mr-1">Was this answer helpful?</span>
+          <button type="button" onclick="submitAiFeedback(${idx}, 'helpful')" ${disabled}
+            class="px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#3F3F46] hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 disabled:opacity-50 text-xs transition">
+            👍 Yes
+          </button>
+          <button type="button" onclick="submitAiFeedback(${idx}, 'not_helpful')" ${disabled}
+            class="px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#3F3F46] hover:border-rose-500 hover:text-rose-700 dark:hover:text-rose-400 disabled:opacity-50 text-xs transition">
+            👎 No
+          </button>
+          ${msg.feedbackSubmitting ? '<span class="text-[11px] text-slate-400">Saving...</span>' : ''}
+          ${msg.feedbackError ? `<span role="alert" class="text-[11px] text-rose-600 dark:text-rose-400">${escapeHtml(msg.feedbackError)}</span>` : ''}
+        </div>
+      `;
+    }
+
     function renderAiChatFeed() {
       const feed = document.getElementById('ai-chat-feed');
       if (!feed) return;
@@ -2658,6 +2689,7 @@ if (INITIAL_API_URL !== STORED_API_URL) {
                 </div>
 
                 ${renderCitationsAccordion(res.citations)}
+                ${renderAiFeedback(msg, idx)}
 
                 <div class="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-[#27272A] flex items-center justify-between gap-2 flex-wrap">
                   <span class="text-[11px] text-[#475569] dark:text-[#A1A1AA]">Still need help from an agent?</span>
@@ -2716,6 +2748,31 @@ if (INITIAL_API_URL !== STORED_API_URL) {
       if (question) description += `Original question:\n${question}`;
       if (aiAnswer) description += `\n\nAI Assistant response:\n${aiAnswer}`;
       openCreateTicketModal({ title, description, priority: 'medium' });
+    }
+
+    async function submitAiFeedback(aiMsgIndex, rating) {
+      const msg = state.aiMessages[aiMsgIndex];
+      const requestId = msg?.response?.request_id;
+      if (!requestId || msg.feedback || msg.feedbackSubmitting) return;
+
+      msg.feedbackSubmitting = true;
+      msg.feedbackError = null;
+      renderAiChatFeed();
+
+      try {
+        const result = await apiRequest('/ai/feedback', {
+          method: 'POST',
+          body: { request_id: requestId, rating },
+        });
+        if (!result?.recorded) throw new Error('Feedback could not be saved.');
+        msg.feedback = rating;
+        showToast('Thanks for helping us improve the assistant.', 'success');
+      } catch (err) {
+        msg.feedbackError = err.message || 'Could not save feedback.';
+      } finally {
+        msg.feedbackSubmitting = false;
+        renderAiChatFeed();
+      }
     }
 
     async function handleAiAskSubmit(e) {
