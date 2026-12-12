@@ -125,4 +125,31 @@ class AiAskResponse(BaseModel):
     answer: str
     citations: list[AiCitation]
     similarity: float | None
-    degraded: bool  
+    degraded: bool
+    abstained: bool = False
+    citations_valid: bool = False
+    request_id: uuid.UUID
+    trace_id: str | None = None
+    latency_ms: float
+    retrieval_latency_ms: float | None = None
+    generation_latency_ms: float | None = None
+    token_usage: dict[str, int] | None = None
+    feedback_enabled: bool = False
+
+
+class AiFeedbackRequest(BaseModel):
+    request_id: uuid.UUID
+    rating: Literal["helpful", "not_helpful"]
+    comment: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def strip_comment(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class AiFeedbackResponse(BaseModel):
+    request_id: uuid.UUID
+    rating: str
+    recorded: bool
+    langfuse_recorded: bool  

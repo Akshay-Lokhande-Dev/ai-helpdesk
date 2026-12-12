@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func,Text,Index,UUID,Computed,Integer
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, UniqueConstraint, func, Text, Index, UUID, Computed, Integer
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column,relationship
 from sqlalchemy.dialects.postgresql import JSONB
@@ -138,3 +138,52 @@ class ContentChunk(Base):
         Index("ix_chunks_tenant_parent", "tenant_id", "parent_type", "parent_id"),
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
     )    
+
+
+class AiRequestLog(Base):
+    """Minimal request ledger used to authorize feedback and audit AI outcomes."""
+
+    __tablename__ = "ai_request_logs"
+    __table_args__ = (
+        Index("ix_ai_request_logs_tenant_created", "tenant_id", "created_at"),
+        Index("ix_ai_request_logs_trace_id", "trace_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tickets.id"), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="completed", server_default="completed")
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    abstained: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    citations_valid: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    retrieval_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    generation_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AiResponseFeedback(Base):
+    """One authenticated user's feedback record per AI request."""
+
+    __tablename__ = "ai_response_feedback"
+    __table_args__ = (
+        UniqueConstraint("request_id", "user_id", name="uq_ai_feedback_request_user"),
+        Index("ix_ai_response_feedback_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ai_request_logs.id", ondelete="CASCADE"), nullable=False
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    rating: Mapped[str] = mapped_column(String(20), nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

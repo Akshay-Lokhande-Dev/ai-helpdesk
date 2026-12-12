@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import time
 
 from google import genai
 from google.genai import types
@@ -115,6 +116,8 @@ def _record_generation_result(
     result: dict,
     source_reference_by_row: dict[int, dict],
     retrieved_sources: list[dict],
+    started_at: float,
+    generation_error_type: str | None = None,
 ) -> dict:
     cited_sources = []
     seen = set()
@@ -126,23 +129,77 @@ def _record_generation_result(
                 seen.add(key)
                 cited_sources.append(reference)
 
-    get_client().update_current_span(
-        metadata={
-            "llm_model": LLM_MODEL,
-            "prompt_source": PROMPT_SOURCE,
-            "prompt_version": PROMPT_VERSION,
-            "abstained": bool(result.get("abstained")),
-            "fallback": bool(result.get("fallback")),
-        },
-        output={
-            "answer": mask_pii(result.get("text") or ""),
-            "abstained": bool(result.get("abstained")),
-            "fallback": bool(result.get("fallback")),
-            "retrieved_sources": retrieved_sources,
-            "cited_sources": cited_sources,
-        },
-    )
+    latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+    metadata = {
+        "llm_model": LLM_MODEL,
+        "prompt_source": PROMPT_SOURCE,
+        "prompt_version": PROMPT_VERSION,
+        "abstained": bool(result.get("abstained")),
+        "fallback": bool(result.get("fallback")),
+        "latency_ms": latency_ms,
+        "token_usage": result.get("token_usage"),
+    }
+    if result.get("fallback_reason"):
+        metadata["fallback_reason"] = result["fallback_reason"]
+    if generation_error_type:
+        metadata["generation_error_type"] = generation_error_type
+
+    try:
+        langfuse_client = get_client()
+        update_kwargs = {
+            "metadata": metadata,
+            "output": {
+                "answer": mask_pii(result.get("text") or ""),
+                "abstained": bool(result.get("abstained")),
+                "fallback": bool(result.get("fallback")),
+                "retrieved_sources": retrieved_sources,
+                "cited_sources": cited_sources,
+                "token_usage": result.get("token_usage"),
+            },
+        }
+        if result.get("fallback"):
+            update_kwargs["level"] = "WARNING"
+            update_kwargs["status_message"] = "Degraded retrieval fallback returned."
+        langfuse_client.update_current_span(**update_kwargs)
+    except Exception:
+        logger.exception("Could not update Langfuse generation span.")
+
+    result["generation_latency_ms"] = latency_ms
     return result
+
+
+def _extract_token_usage(response) -> tuple[dict | None, dict | None]:
+    """Return provider token counts and Langfuse's input/output usage buckets."""
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return None, None
+
+    prompt_tokens = getattr(usage, "prompt_token_count", None)
+    candidate_tokens = getattr(usage, "candidates_token_count", None)
+    thinking_tokens = getattr(usage, "thoughts_token_count", None)
+    total_tokens = getattr(usage, "total_token_count", None)
+
+    token_usage = {}
+    usage_details = {}
+    if prompt_tokens is not None:
+        token_usage["input_tokens"] = int(prompt_tokens)
+        usage_details["input"] = int(prompt_tokens)
+
+    output_tokens = (candidate_tokens or 0) + (thinking_tokens or 0)
+    if candidate_tokens is not None or thinking_tokens is not None:
+        token_usage["output_tokens"] = int(output_tokens)
+        usage_details["output"] = int(output_tokens)
+
+    if thinking_tokens is not None:
+        token_usage["thinking_tokens"] = int(thinking_tokens)
+    if total_tokens is not None:
+        token_usage["total_tokens"] = int(total_tokens)
+    elif "input_tokens" in token_usage and "output_tokens" in token_usage:
+        token_usage["total_tokens"] = (
+            token_usage["input_tokens"] + token_usage["output_tokens"]
+        )
+
+    return (token_usage or None), (usage_details or None)
 
 
 def _generation_observation_input(question: str, sources: list[dict]) -> dict:
@@ -179,9 +236,10 @@ def _generation_observation_input(question: str, sources: list[dict]) -> dict:
     capture_output=False,
 )
 def generate_answer(question: str, chunks: list) -> dict:
+    started_at = time.perf_counter()
     if not chunks:
         result = {"text": "I don't know.", "abstained": True, "fallback": False}
-        return _record_generation_result(result, {}, [])
+        return _record_generation_result(result, {}, [], started_at)
 
     # Present one source per parent article. Multiple retrieved chunks from the
     # same article are combined under one source label such as [S1].
@@ -237,7 +295,7 @@ def generate_answer(question: str, chunks: list) -> dict:
 
     if not sources:
         result = {"text": "I don't know.", "abstained": True, "fallback": False}
-        return _record_generation_result(result, {}, [])
+        return _record_generation_result(result, {}, [], started_at)
 
     retrieved_sources = [_source_reference(source) for source in sources]
     source_reference_by_row = {
@@ -247,15 +305,20 @@ def generate_answer(question: str, chunks: list) -> dict:
 
     try:
         client = _get_client()
-    except Exception:
+    except Exception as exc:
         logger.exception("Gemini client initialization failed; using degraded retrieval fallback.")
         result = _fallback_result(sources, source_row_indexes)
-        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
+        result["fallback_reason"] = "gemini_client_initialization_failed"
+        return _record_generation_result(
+            result, source_reference_by_row, retrieved_sources, started_at,
+            generation_error_type=type(exc).__name__,
+        )
 
     if client is None:
         logger.warning("GEMINI_API_KEY not set; using degraded retrieval fallback.")
         result = _fallback_result(sources, source_row_indexes)
-        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
+        result["fallback_reason"] = "gemini_api_key_missing"
+        return _record_generation_result(result, source_reference_by_row, retrieved_sources, started_at)
 
     # The actual Gemini user message is JSON. Langfuse receives its structure
     # and KB references by default; source chunk text is opt-in.
@@ -337,30 +400,68 @@ def generate_answer(question: str, chunks: list) -> dict:
                         "source_indexes": source_indexes,
                     }
 
+            result["citations_valid"] = citations_valid
+            result["citation_labels"] = citation_labels
+
             cited_references = [
                 source_reference_by_row[index]
                 for index in result.get("source_indexes", [])
                 if index in source_reference_by_row
             ]
-            generation.update(
-                output={
+            token_usage, usage_details = _extract_token_usage(response)
+            finish_reason = None
+            candidates = getattr(response, "candidates", None) or []
+            if candidates:
+                raw_finish_reason = getattr(candidates[0], "finish_reason", None)
+                finish_reason = (
+                    getattr(raw_finish_reason, "name", None) or str(raw_finish_reason)
+                    if raw_finish_reason is not None else None
+                )
+
+            generation_update = {
+                "output": {
                     "answer": mask_pii(result["text"]),
                     "citation_labels": citation_labels,
                     "citations_valid": citations_valid,
                     "cited_sources": cited_references,
+                    "token_usage": token_usage,
+                    "finish_reason": finish_reason,
+                    "response_id": getattr(response, "response_id", None),
                 },
-                metadata={
+                "metadata": {
                     "response_received": bool(response.text),
                     "citation_count": len(cited_references),
                     "citations_valid": citations_valid,
+                    "provider_prompt_tokens": (token_usage or {}).get("input_tokens"),
+                    "provider_candidate_tokens": getattr(
+                        getattr(response, "usage_metadata", None),
+                        "candidates_token_count",
+                        None,
+                    ),
+                    "provider_thinking_tokens": (token_usage or {}).get("thinking_tokens"),
+                    "provider_total_tokens": (token_usage or {}).get("total_tokens"),
+                    "finish_reason": finish_reason,
                 },
-            )
+            }
+            if usage_details:
+                generation_update["usage_details"] = usage_details
+            generation.update(**generation_update)
+
+            if token_usage:
+                result["token_usage"] = token_usage
 
         # The child generation has ended; update the enclosing llm-generation span.
         return _record_generation_result(
-            result, source_reference_by_row, retrieved_sources
+            result, source_reference_by_row, retrieved_sources, started_at
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Gemini generation failed; returning the top retrieved chunk as degraded fallback.")
         result = _fallback_result(sources, source_row_indexes)
-        return _record_generation_result(result, source_reference_by_row, retrieved_sources)
+        result["fallback_reason"] = "gemini_generation_failed"
+        return _record_generation_result(
+            result,
+            source_reference_by_row,
+            retrieved_sources,
+            started_at,
+            generation_error_type=type(exc).__name__,
+        )

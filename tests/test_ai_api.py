@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.routers.ai as ai_router
+from app.db import get_db
 from app.deps import get_current_user
 from app.main import app
 
@@ -275,3 +276,77 @@ def test_ai_ask_returns_only_sources_cited_by_generation(monkeypatch):
     assert len(body["citations"]) == 1
     assert body["citations"][0]["title"] == "Cited article"
     assert body["similarity"] == 0.6
+
+
+
+def test_ai_feedback_is_saved_and_sent_to_langfuse(monkeypatch):
+    import uuid
+
+    _override_user(TENANT_A_ID, role="end_user")
+    request_id = uuid.uuid4()
+    user_id = uuid.UUID(USER_A_ID)
+    tenant_id = uuid.UUID(TENANT_A_ID)
+    request_log = SimpleNamespace(
+        id=request_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        trace_id="a" * 32,
+    )
+
+    class FakeDb:
+        def __init__(self):
+            self.scalar_calls = 0
+            self.added = []
+            self.committed = False
+
+        def scalar(self, statement):
+            self.scalar_calls += 1
+            return request_log if self.scalar_calls == 1 else None
+
+        def add(self, item):
+            self.added.append(item)
+
+        def commit(self):
+            self.committed = True
+
+    db = FakeDb()
+    app.dependency_overrides[get_db] = lambda: db
+    captured_score = {}
+    fake_langfuse = SimpleNamespace(
+        create_score=lambda **kwargs: captured_score.update(kwargs)
+    )
+    monkeypatch.setattr(ai_router, "get_client", lambda: fake_langfuse)
+
+    response = client.post(
+        "/ai/feedback",
+        json={"request_id": str(request_id), "rating": "helpful"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["recorded"] is True
+    assert response.json()["langfuse_recorded"] is True
+    assert db.committed is True
+    assert db.added[0].rating == "helpful"
+    assert captured_score["name"] == "user-feedback"
+    assert captured_score["trace_id"] == "a" * 32
+    assert captured_score["value"] == 1.0
+    assert captured_score["data_type"] == "BOOLEAN"
+
+
+def test_ai_feedback_cannot_be_attached_to_another_users_request():
+    _override_user(TENANT_A_ID, role="end_user")
+
+    class FakeDb:
+        def scalar(self, statement):
+            return None
+
+    app.dependency_overrides[get_db] = lambda: FakeDb()
+    response = client.post(
+        "/ai/feedback",
+        json={
+            "request_id": "d4fcf7f3-f9a0-4ff4-9a1f-9906cc2b2fd1",
+            "rating": "not_helpful",
+        },
+    )
+
+    assert response.status_code == 404
